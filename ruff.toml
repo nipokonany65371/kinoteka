@@ -1,0 +1,8 @@
+target-version = "py311"
+line-length = 120
+extend-exclude = ["migrations/versions"]
+
+[lint]
+# E, F: błędy i nieużywany kod. B: typowe pułapki (flake8-bugbear).
+# Sortowanie importów (I) pominięte celowo, żeby pipeline nie wymuszał masowej zmiany istniejącego kodu.
+select = ["E", "F", "B"]
