@@ -37,9 +37,12 @@ class Client:
         """Zwraca (status, treść, adres końcowy). Błędy HTTP nie są wyjątkami, żeby sprawdzać status."""
         body = urllib.parse.urlencode(data).encode() if data is not None else None
         url = self.base + path
+        # Po HTTPS Flask-WTF wymaga nagłówka Referer z tego samego hosta, jak w przeglądarce.
+        headers = {"Referer": url} if body is not None else {}
+        request = urllib.request.Request(url, data=body, headers=headers)
         try:
             # Schemat adresu jest sprawdzany w __init__, więc file:// jest wykluczone.
-            with self.opener.open(url, body, timeout=15) as response:  # nosec B310
+            with self.opener.open(request, timeout=15) as response:  # nosec B310
                 return response.status, response.read().decode("utf-8", "replace"), response.geturl()
         except urllib.error.HTTPError as error:
             return error.code, error.read().decode("utf-8", "replace"), url
