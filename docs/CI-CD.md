@@ -2,6 +2,10 @@
 
 Pipeline jest zapisany w `.github/workflows/ci-cd.yml`. Zasady ochrony gałęzi są w `.github/rulesets/`. Schemat procesu: kod i kontrole automatyczne, przegląd i scalenie, wdrożenie do Azure.
 
+![Schemat procesu CI/CD](schemat-ci-cd.png)
+
+Źródło schematu w wersji wektorowej: [schemat-ci-cd.svg](schemat-ci-cd.svg).
+
 ## Gałęzie
 
 | Gałąź | Rola | Ochrona |
