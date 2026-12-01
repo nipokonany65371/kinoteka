@@ -1,0 +1,277 @@
+name: CI/CD
+
+# Pull request do main albo dev uruchamia kontrole. Push do main (po scaleniu) uruchamia je ponownie
+# i, jeśli wszystko przeszło, przygotowuje wdrożenie do Azure (wymaga ręcznej akceptacji).
+# Brak filtrów ścieżek jest celowy: wymagana bramka "ci-gate" musi powstawać przy każdym PR.
+on:
+  pull_request:
+    branches: [main, dev]
+  push:
+    branches: [main, dev]
+
+# Nowy commit w PR anuluje poprzedni, już nieaktualny przebieg. Pushe są rozdzielone po commicie,
+# więc przebieg z main (a z nim wdrożenie) nigdy nie jest anulowany przez następny.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  static:
+    name: Analiza statyczna
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
+      - run: pip install -r requirements-dev.txt
+      - name: Ruff (błędy i nieużywany kod)
+        run: ruff check .
+      - name: Bandit (SAST, poziom średni i wyższy)
+        run: bandit -r app infra scripts -ll
+      - name: Skan zależności (pip-audit)
+        run: pip-audit -r requirements.txt
+
+  tests:
+    name: Testy dynamiczne
+    needs: static
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
+      - run: pip install -r requirements.txt -r requirements-dev.txt
+      - name: Pytest
+        run: python -m pytest tests -q --junitxml=pytest-report.xml
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: raport-pytest
+          path: pytest-report.xml
+
+  verify:
+    name: Weryfikacja obrazu
+    needs: tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      # Te same główne wersje co w Azure: PostgreSQL 17, Redis 7.4.
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: ci-owner
+          POSTGRES_DB: kinoteka
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d kinoteka"
+          --health-interval 5s --health-timeout 3s --health-retries 10
+      redis:
+        image: redis:7.4-alpine
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 3s --health-retries 10
+    env:
+      IMAGE: kinoteka:ci
+      # Wartości wyłącznie na potrzeby tego przebiegu, nie istnieją nigdzie poza kontenerami CI.
+      SECRET_KEY: ci-only-secret-key-for-this-run
+      OWNER_DB_URL: postgresql+psycopg://postgres:ci-owner@127.0.0.1:5432/kinoteka
+      RUNTIME_DB_URL: postgresql+psycopg://kinoteka_app:ci-runtime@127.0.0.1:5432/kinoteka
+      RATELIMIT_STORAGE_URI: redis://127.0.0.1:6379/0
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Budowa obrazu
+        run: docker build -t "$IMAGE" .
+
+      # To samo polecenie co w zadaniu kinoteka-migrate w Azure: migracje, potem uprawnienia roli aplikacji.
+      - name: Migracja bazy i nadanie uprawnień
+        run: |
+          docker run --rm --network host \
+            -e DATABASE_URL="$OWNER_DB_URL" -e SECRET_KEY -e RUNTIME_DB_PASSWORD=ci-runtime \
+            "$IMAGE" sh -ec 'python -m flask db upgrade && python infra/azure/grant_runtime.py'
+
+      # Aplikacja łączy się z bazą rolą kinoteka_app (jak w produkcji), więc brak GRANT dla nowej tabeli wyjdzie tutaj.
+      - name: Uruchomienie aplikacji
+        run: |
+          docker run -d --name kinoteka-app --network host \
+            -e DATABASE_URL="$RUNTIME_DB_URL" -e SECRET_KEY -e RATELIMIT_STORAGE_URI \
+            "$IMAGE"
+
+      - name: Smoke test (żywotność, baza, rejestracja, logowanie)
+        run: python3 scripts/smoke_test.py http://127.0.0.1:8000 --register --wait 90
+
+      # Baseline to skan pasywny, nie atakuje aplikacji. Ostrzeżenia trafiają do raportu i nie blokują
+      # scalenia (-I), bo brakujące nagłówki bezpieczeństwa są w planie na L7.
+      - name: OWASP ZAP Baseline
+        run: |
+          mkdir -p zap && chmod 777 zap
+          docker run --rm --network host -v "$PWD/zap:/zap/wrk:rw" ghcr.io/zaproxy/zaproxy:stable \
+            zap-baseline.py -t http://127.0.0.1:8000 -r zap-report.html -J zap-report.json -I
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: raport-zap
+          path: zap/
+          if-no-files-found: ignore
+
+      - name: Logi aplikacji (tylko po błędzie)
+        if: failure()
+        run: docker logs kinoteka-app
+
+      # Obraz przetestowany tutaj jest dokładnie tym, który pojedzie do Azure. Nie budujemy go drugi raz.
+      - name: Zapis obrazu do wdrożenia
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: docker save "$IMAGE" | gzip > kinoteka-image.tar.gz
+      - uses: actions/upload-artifact@v7
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        with:
+          name: kinoteka-image
+          path: kinoteka-image.tar.gz
+          retention-days: 7
+
+  # Jedyna kontrola wymagana przez reguły gałęzi. Sprawdza, że KAŻDY etap zakończył się sukcesem.
+  # Pominięcie, błąd, timeout i anulowanie liczą się jako porażka, więc nie da się scalić "po cichu".
+  gate:
+    name: ci-gate
+    if: always()
+    needs: [static, tests, verify]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Wszystkie etapy muszą mieć wynik success
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "Wyniki etapów (static tests verify): $RESULTS"
+          for result in $RESULTS; do
+            if [ "$result" != "success" ]; then
+              echo "::error::Co najmniej jeden etap nie zakończył się sukcesem."
+              exit 1
+            fi
+          done
+
+  deploy:
+    name: Wdrożenie do Azure
+    needs: gate
+    # Tylko po scaleniu do main. Environment "production" wstrzymuje job do ręcznej akceptacji.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.gate.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    environment:
+      name: production
+      url: https://kinoteka.net.pl
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP }}
+      ACR_NAME: ${{ vars.ACR_NAME }}
+      PRODUCTION_URL: https://kinoteka.net.pl
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: kinoteka-image
+
+      - name: Logowanie do Azure (OIDC, bez haseł w GitHubie)
+        uses: azure/login@v3
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Rozszerzenie Azure CLI dla Container Apps
+        run: az extension add --name containerapp --upgrade --only-show-errors
+
+      - name: Publikacja obrazu w Azure Container Registry (tag = commit)
+        id: image
+        run: |
+          set -euo pipefail
+          gunzip -c kinoteka-image.tar.gz | docker load
+          image="${ACR_NAME}.azurecr.io/kinoteka:${GITHUB_SHA::12}"
+          az acr login --name "$ACR_NAME"
+          docker tag kinoteka:ci "$image"
+          docker push "$image"
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+
+      - name: Zapamiętanie obecnej wersji (do wycofania)
+        id: previous
+        run: |
+          set -euo pipefail
+          previous=$(az containerapp show -g "$RESOURCE_GROUP" -n kinoteka --query "properties.template.containers[0].image" -o tsv)
+          echo "image=$previous" >> "$GITHUB_OUTPUT"
+          echo "Obecna wersja: $previous"
+
+      - name: Migracja schematu bazy (zadanie kinoteka-migrate)
+        env:
+          IMAGE: ${{ steps.image.outputs.image }}
+        run: |
+          set -euo pipefail
+          az containerapp job update -g "$RESOURCE_GROUP" -n kinoteka-migrate --image "$IMAGE" --output none
+          execution=$(az containerapp job start -g "$RESOURCE_GROUP" -n kinoteka-migrate --query name -o tsv)
+          echo "Wykonanie migracji: $execution"
+          for _ in $(seq 1 60); do
+            status=$(az containerapp job execution show -g "$RESOURCE_GROUP" -n kinoteka-migrate --job-execution-name "$execution" --query properties.status -o tsv)
+            echo "Status: $status"
+            case "$status" in
+              Succeeded) exit 0 ;;
+              Failed|Stopped) echo "::error::Migracja zakończyła się statusem $status. Aplikacja nie została zmieniona."; exit 1 ;;
+            esac
+            sleep 8
+          done
+          echo "::error::Migracja nie zakończyła się w 8 minut. Aplikacja nie została zmieniona."
+          exit 1
+
+      - name: Nowa rewizja aplikacji
+        id: app
+        env:
+          IMAGE: ${{ steps.image.outputs.image }}
+        run: az containerapp update -g "$RESOURCE_GROUP" -n kinoteka --image "$IMAGE" --output none
+
+      - name: Kontrola gotowości, logowanie i odczyt filmu
+        env:
+          SMOKE_USERNAME: ${{ secrets.SMOKE_USERNAME }}
+          SMOKE_PASSWORD: ${{ secrets.SMOKE_PASSWORD }}
+        run: python3 scripts/smoke_test.py "$PRODUCTION_URL" --login --wait 300
+
+      # Wycofanie to powrót do poprzedniego obrazu. Baza zostaje po migracji, dlatego migracje muszą być
+      # zgodne wstecz (poprzednia wersja aplikacji ma działać na nowym schemacie).
+      - name: Wycofanie do poprzedniej wersji
+        if: failure() && steps.app.conclusion != 'skipped'
+        env:
+          PREVIOUS_IMAGE: ${{ steps.previous.outputs.image }}
+        run: |
+          echo "::warning::Nowa wersja nie przeszła kontroli, wracam do $PREVIOUS_IMAGE"
+          az containerapp update -g "$RESOURCE_GROUP" -n kinoteka --image "$PREVIOUS_IMAGE" --output none
+
+      - name: Podsumowanie
+        if: always()
+        env:
+          IMAGE: ${{ steps.image.outputs.image }}
+        run: |
+          {
+            echo "### Wdrożenie Kinoteki"
+            echo "- Commit: \`${GITHUB_SHA::12}\`"
+            echo "- Obraz: \`${IMAGE:-brak}\`"
+            echo "- Adres: $PRODUCTION_URL"
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -135,6 +135,8 @@ Testy używają SQLite w pamięci, nie potrzebują Dockera.
 
 [Dokumentacja architektury L3 i wyniki testów](docs/L3-architektura-kinoteka.md)
 
+[Proces CI/CD (L5): gałęzie, kontrole, wdrożenie, konfiguracja](docs/CI-CD.md)
+
 - Azure Container Apps przekierowuje HTTP na HTTPS na ingressie i przekazuje ruch do Gunicorna na porcie `8000`. Przy `TRUSTED_PROXIES=1` oraz `SESSION_COOKIE_SECURE=true` aplikacja ustawia bezpieczne ciasteczka i wysyła HSTS w odpowiedziach HTTPS.
 - Wszystkie repliki używają tego samego `SECRET_KEY`. Azure Files udostępnia plakatom wspólny katalog `UPLOAD_FOLDER`, a `RATELIMIT_STORAGE_URI` wskazuje na wewnętrzny Redis.
 - `GET /live` sprawdza działanie procesu aplikacji. `GET /health` dodatkowo sprawdza bazę. Daty są zapisywane w UTC.
