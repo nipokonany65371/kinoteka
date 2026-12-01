@@ -4,7 +4,7 @@ Pipeline jest zapisany w `.github/workflows/ci-cd.yml`. Zasady ochrony gałęzi 
 
 ![Schemat procesu CI/CD](schemat-ci-cd.png)
 
-Źródło schematu w wersji wektorowej: [schemat-ci-cd.svg](schemat-ci-cd.svg).
+Schemat do edycji: [schemat-ci-cd.drawio](schemat-ci-cd.drawio) (otwórz w diagrams.net). Wersja wektorowa: [schemat-ci-cd.svg](schemat-ci-cd.svg).
 
 ## Gałęzie
 
