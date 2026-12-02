@@ -1,5 +1,7 @@
 # BSIAW grupa 4
 
+Demo test
+
 Projekt zespołowy na laboratorium **Bezpieczeństwo serwerów i aplikacji Web** (PWr, semestr zimowy 2026/27, grupa 2, środa).
 
 Prosta aplikacja webowa z logowaniem, interakcją użytkowników i bazą danych, którą w kolejnych laboratoriach wdrażamy w chmurze publicznej, zabezpieczamy i testujemy.
