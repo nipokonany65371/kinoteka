@@ -28,7 +28,7 @@ Hotfix: gałąź z `main`, PR do `main`, a potem PR `main` do `dev`, żeby popra
 
 Każdy kolejny etap rusza dopiero po sukcesie poprzedniego.
 
-1. **Analiza statyczna.** Ruff (błędy i nieużywany kod, konfiguracja w `ruff.toml`), Bandit (SAST dla `app`, `infra`, `scripts`, od poziomu średniego), pip-audit (znane podatności zależności z `requirements.txt`).
+1. **Analiza statyczna.** Gitleaks (wycieki sekretów w kodzie i całej historii gita, obraz przypięty do wersji), Ruff (błędy i nieużywany kod, konfiguracja w `ruff.toml`), Bandit (SAST dla `app`, `infra`, `scripts`, od poziomu średniego), pip-audit (znane podatności zależności z `requirements.txt`).
 2. **Testy dynamiczne.** Pytest (`tests/`, SQLite w pamięci, raport JUnit jako artefakt).
 3. **Weryfikacja obrazu.** Na PostgreSQL 17 i Redis 7.4 (te same wersje główne co w Azure):
    - budowa obrazu z `Dockerfile`,
