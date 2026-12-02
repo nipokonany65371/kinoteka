@@ -54,6 +54,8 @@ Rusza tylko po pushu na `main` (czyli po scaleniu) i tylko gdy `ci-gate` jest zi
 
 Wycofanie zmienia tylko obraz aplikacji. Migracja z kroku 4 zostaje w bazie, dlatego **każda migracja musi być zgodna wstecz**: poprzednia wersja aplikacji ma działać na nowym schemacie. W praktyce: najpierw dodajemy kolumny i tabele (nowa wersja je używa), a usuwamy lub zmieniamy stare dopiero w następnym wydaniu, gdy nic ich już nie czyta.
 
+Aplikacje można zatrzymywać dla oszczędności (Redis `kinoteka-limits` i `kinoteka`). Wdrożenie samo je włącza, ale bez Redisa logowanie i rejestracja kończą się błędem 500, bo limiter nie ma gdzie liczyć prób, a `/live` i `/health` tego nie widzą. Ręczny start: `az rest --method post --url https://management.azure.com/subscriptions/<id>/resourceGroups/rg-kinoteka/providers/Microsoft.App/containerApps/<nazwa>/start?api-version=2025-01-01`.
+
 Wdrożenie ręczne (gdy akceptacja została odrzucona albo pipeline jest niedostępny): `infra/azure/deploy.ps1 -PublishedTag kinoteka:<tag>` z obrazem już wgranym do rejestru.
 
 ## Jednorazowa konfiguracja

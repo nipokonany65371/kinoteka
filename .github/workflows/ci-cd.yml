@@ -9,10 +9,11 @@ on:
   push:
     branches: [main, dev]
 
-# Nowy commit w PR anuluje poprzedni, już nieaktualny przebieg. Pushe są rozdzielone po commicie,
-# więc przebieg z main (a z nim wdrożenie) nigdy nie jest anulowany przez następny.
+# Nowy commit w PR anuluje poprzedni, już nieaktualny przebieg. Pushe są rozdzielone po gałęzi i commicie,
+# więc przebieg z main (a z nim wdrożenie) nigdy nie jest anulowany przez następny. Gałąź jest w kluczu,
+# bo świeżo założony dev ma ten sam commit co main i inaczej czekałby w kolejce na akceptację wdrożenia.
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.sha }}
+  group: ci-${{ github.event.pull_request.number || format('{0}-{1}', github.ref, github.sha) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -241,6 +242,20 @@ jobs:
           done
           echo "::error::Migracja nie zakończyła się w 8 minut. Aplikacja nie została zmieniona."
           exit 1
+
+      # Wdrożenie do zatrzymanej aplikacji tworzy zatrzymaną rewizję, więc najpierw włączamy Redis (limiter
+      # logowania) i aplikację. Dla działających aplikacji ten krok nic nie robi.
+      - name: Start zatrzymanych aplikacji
+        run: |
+          set -euo pipefail
+          subscription=$(az account show --query id -o tsv)
+          for app in kinoteka-limits kinoteka; do
+            status=$(az containerapp show -g "$RESOURCE_GROUP" -n "$app" --query properties.runningStatus -o tsv)
+            if [ "$status" = "Stopped" ]; then
+              echo "Start aplikacji $app"
+              az rest --method post --only-show-errors                 --url "https://management.azure.com/subscriptions/${subscription}/resourceGroups/${RESOURCE_GROUP}/providers/Microsoft.App/containerApps/${app}/start?api-version=2025-01-01"
+            fi
+          done
 
       - name: Nowa rewizja aplikacji
         id: app
