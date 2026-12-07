@@ -25,6 +25,7 @@ class Config:
 
     # Sesja
     PERMANENT_SESSION_LIFETIME = timedelta(minutes=int(os.environ.get("SESSION_MINUTES", "30")))
+    SESSION_MAX_HOURS = int(os.environ.get("SESSION_MAX_HOURS", "8"))
     SESSION_COOKIE_HTTPONLY = True
     SESSION_COOKIE_SAMESITE = "Lax"
     SESSION_COOKIE_SECURE = _env_bool("SESSION_COOKIE_SECURE")
@@ -41,6 +42,7 @@ class Config:
 
     # Ile proxy (np. load balancer) stoi przed aplikacją. 0 = brak.
     TRUSTED_PROXIES = int(os.environ.get("TRUSTED_PROXIES", "0"))
+    TRUSTED_FOR_PROXIES = os.environ.get("TRUSTED_FOR_PROXIES")
 
     # Rate limiting. Przy kilku instancjach trzeba wspólnego magazynu, np. redis://...
     RATELIMIT_STORAGE_URI = os.environ.get("RATELIMIT_STORAGE_URI", "memory://")

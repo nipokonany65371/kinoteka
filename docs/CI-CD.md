@@ -108,5 +108,5 @@ Konto `SMOKE_USERNAME` to zwykłe konto użytkownika (nie admin), założone raz
 ## Co pipeline sprawdza, a czego nie
 
 - Testy pytest używają SQLite w pamięci, nie Postgresa i Redisa. Pełną ścieżkę na Postgresie i Redisie pokrywa etap weryfikacji (migracje, uprawnienia, smoke test).
-- ZAP Baseline jest skanem pasywnym i nie blokuje scalenia. Gdy w L7 pojawią się nagłówki bezpieczeństwa, wybrane reguły można podnieść do blokujących.
+- ZAP Baseline jest skanem pasywnym. Ostrzeżenia są dostępne w raporcie. Testy pytest sprawdzają wymagane nagłówki aplikacji i atrybuty ciasteczka dla HTTPS.
 - Akcje GitHub są przypięte do wersji głównych (`@v7`), nie do skrótów commitów. Przypięcie do SHA to temat L6.

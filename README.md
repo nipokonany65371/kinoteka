@@ -95,14 +95,14 @@ Po zmianie modeli w `models.py`: `flask db migrate -m "opis zmiany"`, a potem `f
 | CSRF | token CSRF w każdym formularzu (Flask-WTF), akcje zmieniające dane tylko POST |
 | Łamanie haseł | hashe scrypt (Werkzeug), limit 5 nieudanych logowań na minutę z IP, blokada konta na 15 min po 5 nieudanych próbach z rzędu |
 | Enumeracja kont | ten sam komunikat i podobny czas odpowiedzi dla złego loginu i złego hasła |
-| Przejęcie sesji | ciasteczko HttpOnly i SameSite=Lax, sesja 30 min, unieważnienie przy zmianie IP lub przeglądarki, czyszczenie sesji przy logowaniu |
+| Przejęcie sesji | nowy token przy logowaniu, rejestr sesji w PostgreSQL, 30 min bezczynności i 8 h od logowania, unieważnianie przy wylogowaniu i blokadzie konta, ciasteczko HttpOnly i SameSite=Lax, Secure w Azure |
 | Złośliwy upload | weryfikacja zawartości przez Pillow, ponowne kodowanie obrazka, losowa nazwa pliku, limit 2 MB |
 | IDOR | sprawdzanie właściciela przy edycji i usuwaniu, panel admina tylko dla roli admin |
 | Wykrycie panelu admina | panel pod losowym prefiksem `/panel-<token>`, link w menu wyłącznie dla administratora z ważną sesją panelu, dla pozostałych zwykłe 404 |
 | Open redirect | parametr `next` po logowaniu tylko na ścieżki w aplikacji |
 | Brak śladów ataku | log zdarzeń `SECURITY` (logowania, blokady, odmowy dostępu, odrzucone pliki) |
 
-Do zrobienia w L7: pozostałe nagłówki bezpieczeństwa (np. CSP i X-Frame-Options) oraz WAF.
+[L7 – zabezpieczenia aplikacji, schemat WAF i DDoS, procedura wdrożenia i pokaz w DevTools](docs/L7-zabezpieczenia.md)
 
 ## Blokada logowania (timeout)
 
@@ -154,6 +154,6 @@ Skrypt `infra/azure/deploy.ps1` uruchamia wdrożenie z aktywnej sesji Azure CLI 
 | L4 | Implementacja architektury w chmurze publicznej |
 | L5 | Proces CI/CD |
 | L6 | Bezpieczeństwo w CI/CD (SAST, DAST, sekrety) |
-| L7 | Zabezpieczenia w kodzie i konfiguracji (nagłówki, sesje, WAF, CDN, IDS/IPS) |
+| L7 | Zabezpieczenia aplikacji, sesje, nagłówki oraz konfiguracja WAF i ochrony DDoS |
 | L8 | Hardening infrastruktury (CIS, STIG, dobre praktyki, zalecenia producenta) |
 | L9 | Testy bezpieczeństwa aplikacji i infrastruktury |

@@ -241,6 +241,7 @@ $redis = @{
 Set-ContainerApp $redis
 $appIngress = @{ external = $true; targetPort = 8000; transport = 'http'; allowInsecure = $false }
 $existingApp = Invoke-Az containerapp list -g $ResourceGroup --query "[?name=='kinoteka'] | [0]" -o json | ConvertFrom-Json
+$trustedFor = ($existingApp.properties.template.containers.env | Where-Object name -eq 'TRUSTED_FOR_PROXIES').value
 if ($existingApp.properties.configuration.ingress.customDomains) {
     $appIngress.customDomains = $existingApp.properties.configuration.ingress.customDomains
 }
@@ -262,7 +263,8 @@ $app = @{
                 name = 'web'; image = $image; resources = $webResources
                 env = @(
                     @{ name = 'DATABASE_URL'; secretRef = 'db-url' }, @{ name = 'SECRET_KEY'; secretRef = 'flask-key' }, @{ name = 'RATELIMIT_STORAGE_URI'; secretRef = 'ratelimit-url' },
-                    @{ name = 'TRUSTED_PROXIES'; value = '1' }, @{ name = 'SESSION_COOKIE_SECURE'; value = 'true' }, @{ name = 'UPLOAD_FOLDER'; value = '/app/instance/uploads' },
+                    @{ name = 'TRUSTED_PROXIES'; value = '1' }, @{ name = 'TRUSTED_FOR_PROXIES'; value = ($trustedFor ?? '1') },
+                    @{ name = 'SESSION_COOKIE_SECURE'; value = 'true' }, @{ name = 'UPLOAD_FOLDER'; value = '/app/instance/uploads' },
                     @{ name = 'DB_POOL_SIZE'; value = '2' }, @{ name = 'DB_MAX_OVERFLOW'; value = '1' }
                 )
                 volumeMounts = @(@{ volumeName = 'posters'; mountPath = '/app/instance/uploads' })
