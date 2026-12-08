@@ -8,7 +8,7 @@ import pytest
 from app import create_app
 from app.config import Config
 from app.extensions import db
-from app.models import User
+from app.models import LoginSession, Movie, Review, User
 
 
 class TestConfig(Config):
@@ -171,3 +171,95 @@ def test_csrf_nie_zdradza_panelu(app):
     client = create_app(Csrf).test_client()
     # Bez tokenu CSRF obcy nadal widzi 404 (nie 400).
     assert client.post(app.config["ADMIN_PREFIX"] + "/users/1/toggle-active").status_code == 404
+
+
+def test_rotacja_i_uniewaznienie_sesji(client):
+    with client.session_transaction() as before:
+        before["csrf_token"] = "sprzed-logowania"
+    login(client, "zwykly")
+    with client.session_transaction() as first:
+        old_token = first["login_token"]
+        assert first.get("csrf_token") != "sprzed-logowania"
+    old_cookie = client.get_cookie("session").value
+    assert client.post("/logout").status_code == 302
+    login(client, "zwykly")
+    with client.session_transaction() as second:
+        assert second["login_token"] != old_token
+    client.set_cookie("session", old_cookie)
+    assert client.get("/movies/new").status_code == 302
+
+
+@pytest.mark.parametrize("clock", ["last_seen", "expires_at"])
+def test_serwer_egzekwuje_obydwa_limity_czasu(client, clock):
+    login(client, "zwykly")
+    record = db.session.scalar(db.select(LoginSession))
+    setattr(record, clock, int(time.time()) - 3600)
+    db.session.commit()
+    assert client.get("/movies/new").status_code == 302
+    assert db.session.scalar(db.select(LoginSession)) is None
+
+
+def test_stare_ciasteczko_sprzed_migracji_wymaga_logowania(client):
+    with client.session_transaction() as legacy:
+        legacy["_user_id"] = str(db.session.scalar(db.select(User.id).filter_by(username="zwykly")))
+        legacy.permanent = True
+    assert client.get("/movies/new").status_code == 302
+
+
+def test_zmiana_roli_wymaga_ponownego_logowania(client, app):
+    login(client, "zwykly")
+    user = db.session.scalar(db.select(User).filter_by(username="zwykly"))
+    user.role = "admin"
+    db.session.commit()
+    assert client.get(app.config["ADMIN_PREFIX"] + "/").status_code == 404
+    assert db.session.scalar(db.select(LoginSession)) is None
+    login(client, "zwykly")
+    assert client.get(app.config["ADMIN_PREFIX"] + "/").status_code == 200
+
+
+def test_tylko_akcja_uzytkownika_przesuwa_limit(client):
+    login(client, "zwykly")
+    record = db.session.scalar(db.select(LoginSession))
+    earlier = int(time.time()) - 1500
+    record.last_seen = earlier
+    deadline = record.expires_at
+    db.session.commit()
+    for path in ("/live", "/health", "/static/kinoteka.css"):
+        assert client.get(path).status_code == 200
+    db.session.refresh(record)
+    assert record.last_seen == earlier
+    assert client.get("/movies/new").status_code == 200
+    db.session.refresh(record)
+    assert record.last_seen > earlier
+    assert record.expires_at == deadline
+
+
+def test_naglowki_i_ciasteczko_https():
+    class HTTPS(TestConfig):
+        SESSION_COOKIE_SECURE = True
+        WTF_CSRF_ENABLED = True
+
+    client = create_app(HTTPS).test_client()
+    for path, code in (("/login", 200), ("/brak", 404)):
+        response = client.get(path, base_url="https://localhost")
+        assert response.status_code == code
+        assert response.headers["X-Frame-Options"] == "DENY"
+        assert response.headers["X-Content-Type-Options"] == "nosniff"
+        assert response.headers["Cache-Control"] == "no-store"
+        assert "script-src 'none'" in response.headers["Content-Security-Policy"]
+        if path == "/login":
+            cookie = response.headers["Set-Cookie"]
+            assert all(flag in cookie for flag in ("Secure", "HttpOnly", "SameSite=Lax"))
+    assert client.post("/login", base_url="https://localhost").status_code == 400
+
+
+def test_walidacja_recenzji_i_uprawnienia_wlasciciela(client):
+    author = db.session.scalar(db.select(User).filter_by(username="admin"))
+    movie = Movie(title="Film próbny", added_by_id=author.id)
+    db.session.add(movie)
+    db.session.commit()
+    login(client, "zwykly")
+    assert client.post(f"/movies/{movie.id}/reviews", data={"rating": 11, "content": "Opis"}).status_code == 302
+    assert db.session.scalar(db.select(Review)) is None
+    assert client.post(f"/movies/{movie.id}/delete").status_code == 403
+    assert db.session.get(Movie, movie.id) is not None

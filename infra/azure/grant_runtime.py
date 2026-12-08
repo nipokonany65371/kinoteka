@@ -18,7 +18,7 @@ def grant_runtime_access():
             connection.execute(sql.SQL("CREATE ROLE {} LOGIN PASSWORD {}").format(role, password))
 
         connection.execute(sql.SQL("GRANT USAGE ON SCHEMA public TO {}").format(role))
-        for table in ("users", "movies", "reviews", "comments"):
+        for table in ("users", "movies", "reviews", "comments", "login_sessions"):
             connection.execute(
                 sql.SQL("GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.{} TO {}").format(
                     sql.Identifier(table), role

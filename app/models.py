@@ -48,6 +48,16 @@ class User(UserMixin, db.Model):
         return self.role == "admin"
 
 
+class LoginSession(db.Model):
+    __tablename__ = "login_sessions"
+
+    token_hash = db.Column(db.String(64), primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    role = db.Column(db.String(16), nullable=False)
+    last_seen = db.Column(db.BigInteger, nullable=False, index=True)
+    expires_at = db.Column(db.BigInteger, nullable=False, index=True)
+
+
 class Movie(db.Model):
     __tablename__ = "movies"
 

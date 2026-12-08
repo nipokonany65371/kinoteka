@@ -3,12 +3,13 @@ import os
 import click
 from flask import Flask, render_template, request
 from markupsafe import Markup, escape
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from werkzeug.exceptions import NotFound
 from werkzeug.middleware.proxy_fix import ProxyFix
 
 from .config import Config
 from .extensions import csrf, db, limiter, login_manager, migrate
+from .login_sessions import validate_login
 from .security import admin_area_gate, admin_prefix, admin_session_active, log_event, setup_security_logger
 from .storage import LocalStorage
 
@@ -22,18 +23,28 @@ def create_app(config_class=Config):
     proxies = app.config["TRUSTED_PROXIES"]
     if proxies:
         # Za load balancerem prawdziwe IP klienta jest w X-Forwarded-For.
-        app.wsgi_app = ProxyFix(app.wsgi_app, x_for=proxies, x_proto=proxies)
+        forwarded_for = int(app.config["TRUSTED_FOR_PROXIES"] or proxies)
+        app.wsgi_app = ProxyFix(app.wsgi_app, x_for=forwarded_for, x_proto=proxies)
 
     app.config["ADMIN_PREFIX"] = admin_prefix(app)
+    app.before_request(validate_login)
     # Bramka panelu musi być przed csrf.init_app, żeby obcy dostawali 404, a nie 400 z CSRF.
     app.before_request(admin_area_gate)
 
-    if app.config["SESSION_COOKIE_SECURE"]:
-        @app.after_request
-        def add_hsts(response):
-            if request.is_secure:
-                response.headers.setdefault("Strict-Transport-Security", "max-age=31536000")
-            return response
+    @app.after_request
+    def security_headers(response):
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'self'; script-src 'none'; style-src 'self'; img-src 'self'; "
+            "object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+        )
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+        if request.endpoint not in {"static", "movies.poster"} or response.status_code >= 400:
+            response.headers["Cache-Control"] = "no-store"
+        if app.config["SESSION_COOKIE_SECURE"] and request.is_secure:
+            response.headers["Strict-Transport-Security"] = "max-age=31536000"
+        return response
 
     db.init_app(app)
     migrate.init_app(app, db)
@@ -42,7 +53,7 @@ def create_app(config_class=Config):
     login_manager.init_app(app)
     login_manager.login_view = "auth.login"
     login_manager.login_message = "Zaloguj się, żeby zobaczyć tę stronę."
-    # Sesja jest unieważniana, gdy zmieni się IP lub przeglądarka (utrudnia przejęcie ciasteczka).
+    # Flask-Login uwzględnia zmianę przeglądarki/IP przy ocenie świeżości logowania.
     login_manager.session_protection = "strong"
 
     setup_security_logger()
@@ -111,7 +122,7 @@ def _register_error_handlers(app):
 
 
 def _register_cli(app):
-    from .models import User
+    from .models import LoginSession, User
 
     @app.cli.command("admin-url")
     def admin_url():
@@ -131,6 +142,8 @@ def _register_cli(app):
             user = User(username=username, email=email.strip().lower())
             user.set_password(password)
             db.session.add(user)
+        elif not user.is_admin:
+            db.session.execute(delete(LoginSession).where(LoginSession.user_id == user.id))
         user.role = "admin"
         db.session.commit()
         click.echo(f"Admin: {user.username}")
