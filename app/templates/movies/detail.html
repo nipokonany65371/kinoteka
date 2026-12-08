@@ -15,7 +15,7 @@ Dodał(a): {% if movie.added_by %}<a href="{{ url_for('auth.profile', username=m
 
 {% if movie.description %}<p>{{ movie.description|nl2br }}</p>{% endif %}
 
-{% if current_user.is_authenticated and (current_user.is_admin or current_user.id == movie.added_by_id) %}
+{% if current_user.is_authenticated and ((current_user.is_admin and admin_session_active()) or current_user.id == movie.added_by_id) %}
 {{ post_button(url_for('movies.delete', movie_id=movie.id), 'Usuń film') }}
 {% endif %}
 
@@ -47,7 +47,7 @@ Dodał(a): {% if movie.added_by %}<a href="{{ url_for('auth.profile', username=m
 
 {% if current_user.is_authenticated %}
 {% if current_user.id == review.user_id %}<p><a href="{{ url_for('movies.edit_review', review_id=review.id) }}">Edytuj</a></p>{% endif %}
-{% if current_user.is_admin or current_user.id == review.user_id %}{{ post_button(url_for('movies.delete_review', review_id=review.id), 'Usuń recenzję') }}{% endif %}
+{% if (current_user.is_admin and admin_session_active()) or current_user.id == review.user_id %}{{ post_button(url_for('movies.delete_review', review_id=review.id), 'Usuń recenzję') }}{% endif %}
 {% endif %}
 
 <h5>Komentarze ({{ review.comments|length }})</h5>
@@ -56,7 +56,7 @@ Dodał(a): {% if movie.added_by %}<a href="{{ url_for('auth.profile', username=m
 <li>
 <a href="{{ url_for('auth.profile', username=comment.author.username) }}">{{ comment.author.username }}</a>
 ({{ comment.created_at|dt }}): {{ comment.content|nl2br }}
-{% if current_user.is_authenticated and (current_user.is_admin or current_user.id == comment.user_id) %}
+{% if current_user.is_authenticated and ((current_user.is_admin and admin_session_active()) or current_user.id == comment.user_id) %}
 {{ post_button(url_for('movies.delete_comment', comment_id=comment.id), 'Usuń komentarz') }}
 {% endif %}
 </li>

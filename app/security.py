@@ -8,7 +8,7 @@ import time
 from functools import wraps
 
 from flask import abort, current_app, request, session
-from flask_login import current_user, logout_user
+from flask_login import current_user
 
 logger = logging.getLogger("kinoteka.security")
 
@@ -27,7 +27,8 @@ def log_event(event, **details):
     user = current_user.get_id() if current_user.is_authenticated else "-"
     # repr() escapuje znaki nowej linii, więc dane od użytkownika nie podrobią wpisów w logu.
     extra = " ".join(f"{key}={value!r}" for key, value in details.items())
-    logger.info("event=%s user=%s ip=%s %s", event, user, request.remote_addr, extra)
+    correlation = session.get("audit_ref", "-")
+    logger.info("event=%s user=%s ref=%s ip=%s %s", event, user, correlation, request.remote_addr, extra)
 
 
 def forbid():
@@ -36,14 +37,14 @@ def forbid():
 
 
 def require_owner_or_admin(owner_id):
-    if not (current_user.is_admin or current_user.id == owner_id):
+    if not (current_user.id == owner_id or (current_user.is_admin and admin_session_active())):
         forbid()
 
 
 def admin_required(view):
     @wraps(view)
     def wrapped(*args, **kwargs):
-        if not current_user.is_admin:
+        if not (current_user.is_admin and admin_session_active()):
             forbid()
         return view(*args, **kwargs)
 
@@ -91,12 +92,12 @@ def admin_area_gate():
     if not _in_admin_area(request.path):
         return
     if not (current_user.is_authenticated and current_user.is_admin):
-        log_event("admin_area_denied", path=request.path[:200])
+        log_event("admin_area_denied")
         abort(404)
     if not admin_session_active():
         # Sesja admina wygasła: wylogowanie całkowite, a panel udaje, że go nie ma.
-        log_event("admin_session_expired", path=request.path[:200])
-        logout_user()
-        session.clear()
+        from .login_sessions import end_login
+
+        end_login("admin_session_expired")
         abort(404)
     start_admin_session()  # odświeżenie po aktywności (sesja przesuwna)

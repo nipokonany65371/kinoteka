@@ -2,16 +2,17 @@ from urllib.parse import urlsplit
 
 from datetime import timedelta
 
-from flask import Blueprint, current_app, flash, redirect, render_template, request, session, url_for
-from flask_login import current_user, login_required, login_user, logout_user
+from flask import Blueprint, current_app, flash, redirect, render_template, request, url_for
+from flask_login import current_user, login_required
 from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from werkzeug.security import check_password_hash, generate_password_hash
 
 from .extensions import db, limiter
 from .forms import LoginForm, RegisterForm
+from .login_sessions import end_login, start_login
 from .models import Review, User, utcnow
-from .security import log_event, start_admin_session
+from .security import log_event
 
 bp = Blueprint("auth", __name__)
 
@@ -115,13 +116,7 @@ def login():
         else:
             user.failed_logins = 0
             user.locked_until = None
-            db.session.commit()
-            session.clear()
-            login_user(user)
-            session.permanent = True
-            if user.is_admin:
-                start_admin_session()
-            log_event("login_success")
+            start_login(user)
             return redirect(_safe_next(request.args.get("next")))
     return render_template("auth/login.html", form=form)
 
@@ -129,9 +124,7 @@ def login():
 @bp.post("/logout")
 @login_required
 def logout():
-    log_event("logout")
-    logout_user()
-    session.clear()
+    end_login("logout")
     flash("Wylogowano.")
     return redirect(url_for("movies.index"))
 
