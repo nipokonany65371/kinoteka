@@ -1,21 +1,68 @@
 # L7. Zabezpieczenia Kinoteki
 
-## Droga żądania po przełączeniu domen
+## Wybrany wariant i stan wdrożenia
+
+Na laboratorium używamy **Cloudflare Free** przed aplikacją w **Azure Container Apps**. Cloudflare obsługuje publiczny DNS, certyfikat na brzegu, WAF, ograniczanie liczby żądań i ochronę DDoS. Ingress Container Apps rozdziela ruch między repliki. Certyfikaty są obsługiwane przez usługi proxy, poza procesem Flask/Gunicorn.
+
+Stan sprawdzony 8 grudnia 2026 r.
+
+| Element | Stan |
+|---|---|
+| Cloudflare | Domena `kinoteka.net.pl` aktywna w planie Free. Część resolverów może jeszcze pamiętać poprzednią delegację. |
+| DNS | Serwery `finley.ns.cloudflare.com` i `gloria.ns.cloudflare.com`. Rekord A domeny głównej wskazuje na ingress Azure, CNAME `app` na nazwę aplikacji Container Apps. Oba rekordy mają włączone proxy. Zachowane TXT `asuid` i `asuid.app`. |
+| WAF i DDoS | Reguła demonstracyjna i limit żądań aktywne. Ochrona zarządzana Free oraz DDoS włączona w usłudze. Obie domeny przez Cloudflare zwróciły 200 dla strony głównej i 403 dla `/l7-waf-demo`. Sondy `/live` i `/health` domeny głównej zwróciły 200. |
+| TLS | Zapisane `Full (strict)`, `Always Use HTTPS` oraz minimum TLS 1.2. Universal SSL aktywny, ważny do 8 marca 2027 r., zarządzany przez Cloudflare. Ingress Azure korzysta z certyfikatu Origin CA dla obu domen, ważnego do 8 grudnia 2027 r. |
+| Aplikacja | Kod L7 jest na `dev`. Azure nadal uruchamia obraz `df6675c30f6d` z `main`, sprzed zmian L7. Nagłówki i nowe sesje z tabeli poniżej wymagają wydania tej wersji aplikacji. |
+| Obejście WAF | Ingress dopuszcza 15 zakresów IPv4 Cloudflare i odrzuca pozostałe adresy. Bezpośredni adres Container Apps zwrócił 403, a obie domeny przez Cloudflare nadal 200. Powiązanie ruchu z konkretną strefą wymaga dodatkowego mechanizmu, ponieważ zakresy Cloudflare są wspólne. |
+| IP w audycie aplikacji | W Azure przygotowano `TRUSTED_FOR_PROXIES=2` przy `TRUSTED_PROXIES=1`. Obecny obraz z `main` nie obsługuje osobnej zmiennej dla IP i nadal zapisuje IP Cloudflare. Weryfikacja rzeczywistego IP klienta pozostaje do powtórzenia po wydaniu L7. |
+| Audyt | Kod zapisuje zdarzenia `SECURITY` do strumienia aplikacji. Trwałe zbieranie logów środowiska nie jest skonfigurowane. |
+
+Szablon [edge.bicep](../infra/azure/edge.bicep) pozostaje alternatywą z Azure Front Door Premium, Private Link i Log Analytics. Nie został wdrożony w wybranym wariancie. Uruchomienie go tworzy dodatkowo płatne zasoby.
+
+## Droga żądania przez Cloudflare
 
 ```mermaid
 flowchart LR
-    U[Przeglądarka] -->|HTTPS do kinoteka.net.pl lub app.kinoteka.net.pl| F[Azure Front Door Premium]
-    F --> W[WAF w trybie Prevention]
-    W -->|HTTPS przez Private Link| I[Ingress Azure Container Apps]
+    U[Przeglądarka] -->|HTTPS do kinoteka.net.pl lub app.kinoteka.net.pl| C[Cloudflare Free / TLS / DDoS]
+    C --> W[WAF / reguły zarządzane Free / limit żądań]
+    W -->|HTTPS / Full strict| I[Publiczny ingress Azure Container Apps / tylko IP Cloudflare]
     I -->|HTTP 8000| A[Repliki Flask i Gunicorn]
     A -->|TLS| P[(PostgreSQL: konta, filmy, sesje)]
     A --> R[(Redis: liczniki prób logowania)]
     A --> S[Azure Files: plakaty]
-    W -. zdarzenia blokad .-> L[Log Analytics]
-    A -. zdarzenia SECURITY .-> L
+    W -. zdarzenia blokad .-> E[Cloudflare Security Events]
+    A -. zdarzenia SECURITY .-> L[Strumień konsoli aplikacji]
+    D[Klient bezpośrednio do originu] -. blokada IP / 403 .-> I
 ```
 
-WAF jest funkcją Front Door. Na brzegu sieci Azure działa ochrona przed dużym ruchem sieciowym DDoS. WAF sprawdza żądania HTTP regułami Microsoft DRS 2.1, blokuje ścieżkę demonstracyjną oraz stosuje limit 600 żądań w minutę na źródłowy adres IP w danym punkcie brzegowym. Osoby korzystające z jednej sieci uczelnianej mogą dzielić limit. Wewnątrz środowiska ingress rozdziela zaakceptowane żądania między repliki aplikacji. Diagram przedstawia stan docelowy po wdrożeniu obu etapów i zmianie DNS.
+Cloudflare kończy połączenie TLS klienta, sprawdza żądanie i zestawia osobne połączenie HTTPS do ingressu Azure z weryfikacją certyfikatu. Ingress przekazuje ruch do kontenera na port 8000. Wspólne PostgreSQL, Redis i Azure Files pozwalają replikom korzystać z tych samych kont, sesji, liczników i plakatów.
+
+Plan Free zawiera Cloudflare Free Managed Ruleset, własne reguły i jedną regułę ograniczania liczby żądań. Zakres reguł zarządzanych jest mniejszy niż w płatnych planach. Security Events korzysta z próbkowanych danych, dlatego brak pojedynczego wpisu nie dowodzi braku blokady. [Zakres WAF](https://developers.cloudflare.com/waf/)
+
+Automatyczna ochrona DDoS obejmuje ruch kierowany przez Cloudflare. Jej działanie omawiamy na podstawie konfiguracji usługi, bez generowania ataku. Ingress Azure odrzuca połączenia spoza zakresów Cloudflare. Te reguły ograniczają dostęp HTTP do aplikacji, a ruch omijający brzeg Cloudflare nie korzysta z jego ochrony DDoS. [Ochrona DDoS](https://developers.cloudflare.com/ddos-protection/)
+
+## Reguły zapisane w Cloudflare
+
+W **Security → Security rules** są aktywne następujące reguły dla hostów `kinoteka.net.pl` oraz `app.kinoteka.net.pl`.
+
+| Nazwa | Warunek i działanie |
+|---|---|
+| `L7 - blokada demonstracyjna` | Dokładna ścieżka `/l7-waf-demo`, akcja **Block**. Pozostałe ścieżki nie pasują do tej reguły. |
+| `L7 - limit 100 zadan na 10 sekund` | Limit 100 żądań w 10 sekund na IP, akcja **Block** na 10 sekund. Osoby korzystające ze wspólnego publicznego IP dzielą limit. |
+
+Wyrażenie reguły demonstracyjnej
+
+```text
+(http.host in {"kinoteka.net.pl" "app.kinoteka.net.pl"} and http.request.uri.path eq "/l7-waf-demo")
+```
+
+Wyrażenie reguły ograniczającej ruch
+
+```text
+(http.host in {"kinoteka.net.pl" "app.kinoteka.net.pl"})
+```
+
+W **Security → Settings** zestaw reguł zarządzanych Free jest zawsze aktywny. W widoku ochrony DDoS potwierdzono aktywną ochronę HTTP, TLS i warstwy sieciowej. Reguła demonstracyjna służy do bezpiecznego pokazania blokady na brzegu, a limit żądań jest dodatkowym mechanizmem obok automatycznej ochrony DDoS.
 
 ## Co sprawdza aplikacja
 
@@ -30,46 +77,15 @@ WAF jest funkcją Front Door. Na brzegu sieci Azure działa ochrona przed dużym
 
 Przy pierwszym wdrożeniu nowej wersji dotychczas zalogowane osoby muszą zalogować się ponownie. Standardowy workflow przed zmianą obrazu wykonuje migrację tabeli `login_sessions` i nadaje uprawnienia roli aplikacji.
 
-## Jak uruchomić ochronę w Azure
+## Nagłówki i ciasteczko sesji w kodzie L7
 
-Szablon [edge.bicep](../infra/azure/edge.bicep) uruchamia się oddzielnie od wydania aplikacji. Azure nalicza opłaty za profil Premium już od jego utworzenia. Dodatkowe opłaty mogą obejmować Private Link, ruch i zapis logów. Przed etapem 1 sprawdźcie dostępny kredyt i uprawnienia do edycji obu rekordów DNS. [Cennik Front Door](https://azure.microsoft.com/pricing/details/frontdoor/)
+| Nagłówek | Wartość lub warunek |
+|---|---|
+| `Content-Security-Policy` | `default-src 'self'; script-src 'none'; style-src 'self'; img-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'` |
+| `X-Frame-Options` | `DENY` |
+| `X-Content-Type-Options` | `nosniff` |
+| `Referrer-Policy` | `strict-origin-when-cross-origin` |
+| `Cache-Control` | `no-store` dla odpowiedzi dynamicznych i błędów. Poprawne odpowiedzi CSS i plakatów mogą być buforowane. |
+| `Strict-Transport-Security` | `max-age=31536000`, gdy włączone `SESSION_COOKIE_SECURE` i aplikacja rozpoznaje żądanie jako HTTPS. |
 
-1. Wdróżcie aplikację zwykłym procesem CI/CD. Zapiszcie bieżące rekordy i TTL DNS. W istniejącej grupie zasobów utwórzcie profil, politykę, domeny i workspace.
-
-   ```powershell
-   az deployment group create -g rg-kinoteka -n kinoteka-edge-prepare --template-file infra/azure/edge.bicep
-   ```
-
-2. W **Front Door → Domains** odczytajcie tokeny weryfikacyjne dla obu domen. Dodajcie rekordy TXT pod nazwami podanymi w portalu (dla apex zwykle `_dnsauth`, dla subdomeny `_dnsauth.app`). Poczekajcie na zatwierdzenie domen. Zachowajcie dotychczasowe powiązania nazw w Container Apps, żeby ingress rozpoznawał oba hosty.
-3. Zaplanujcie krótkie okno przełączenia. Wyłączenie publicznego dostępu dotyczy całego środowiska Container Apps i przerwie starą trasę. Włączcie wysyłkę logów, zamknijcie publiczne wejście, następnie wdróżcie prywatną trasę i powiązanie WAF.
-
-   ```powershell
-   az containerapp env update -g rg-kinoteka -n kinoteka-env-francecentral --logs-destination azure-monitor --public-network-access Disabled
-   az deployment group create -g rg-kinoteka -n kinoteka-edge-connect --template-file infra/azure/edge.bicep --parameters connectOrigin=true
-   ```
-
-4. W **Container Apps Environment → Networking → Private endpoint connections** zatwierdźcie żądanie od utworzonego profilu z opisem `Kinoteka L7 Front Door`. W Front Door sprawdźcie stan wdrożenia trasy, WAF i certyfikatów. Adres endpointu jest w wyniku wdrożenia pod `endpointHost`. W DNS skierujcie `app` rekordem CNAME na ten adres. Dla domeny głównej użyjcie aliasu Azure DNS lub funkcji ALIAS/ANAME/CNAME flattening u operatora DNS. Dla domeny głównej sprawdzajcie również komunikaty o ponownej walidacji certyfikatu.
-5. Sprawdźcie `/live`, `/health`, logowanie, formularz i wylogowanie przez każdą z domen. Spróbujcie otworzyć standardowy adres Container Apps z internetu. Powinien odmówić dostępu do aplikacji. Sondy wewnętrzne powinny pozostać zdrowe. Sprawdźcie zdarzenie logowania z klienta o znanym IP. Gdy potwierdzicie dwa zaufane skoki w `X-Forwarded-For` (Front Door i ingress) oraz zamknięcie bezpośredniego wejścia, ustawcie `TRUSTED_FOR_PROXIES=2` przez `az containerapp update -g rg-kinoteka -n kinoteka --set-env-vars TRUSTED_FOR_PROXIES=2`. Ponownie porównajcie IP klienta z polem `ip` w logu i sprawdźcie logowanie po HTTPS. Wartość dla protokołu pozostaje `TRUSTED_PROXIES=1`.
-6. W razie wycofania najpierw przywróćcie `TRUSTED_FOR_PROXIES=1`, następnie publiczny dostęp środowiska i poprzednie rekordy DNS. Potwierdźcie logowanie przez starą trasę. Po propagacji DNS można usunąć osobno zasoby Front Door, WAF i zbędne powiązania diagnostyczne. Workspace zawiera historię. Grupa `rg-kinoteka` zawiera również produkcyjną aplikację, bazę i plakaty.
-
-## Co pokazać prowadzącemu
-
-1. Otwórz **DevTools → Network**, odśwież stronę po HTTPS i wybierz dokument HTML. W **Response Headers** pokaż `Content-Security-Policy` z `script-src 'none'` (Kinoteka działa bez JavaScriptu), `frame-ancestors 'none'` i `X-Frame-Options: DENY` (zakaz osadzania w ramce), `X-Content-Type-Options: nosniff`, HSTS i `Cache-Control: no-store` (strony dynamiczne).
-2. W **Application → Cookies** pokaż flagi ciasteczka `session`. `Secure` ogranicza wysyłkę do HTTPS, `HttpOnly` blokuje odczyt przez JavaScript, a `SameSite=Lax` ogranicza wysyłkę przy żądaniach z innych witryn. Na projektorze zakryj wartość ciasteczka.
-3. Zaloguj się zwykłym kontem, spróbuj wejść do panelu, następnie zaloguj się administratorem i pokaż ten sam adres. Do demonstracji timeoutu lokalnie można przed startem ustawić `SESSION_MINUTES=1`. Zaloguj się, odczekaj ponad minutę i otwórz formularz dodawania filmu.
-4. W Azure otwórz profil **kinoteka-edge**, pokaż domeny, trasę i prywatny origin. W **kinotekaWaf** pokaż **Prevention**, zestaw reguł zarządzanych i limit żądań. Otwórz raz `/l7-waf-demo`. Po przełączeniu domeny zobaczysz 403. W workspace sprawdź wpis z nazwą reguły `LabDemo`. Ta demonstracja potwierdza blokadę WAF. Ochronę sieciową DDoS omawiamy na podstawie właściwości usługi. [Ochrona DDoS Front Door](https://learn.microsoft.com/azure/frontdoor/front-door-ddos)
-5. W **Log Analytics → Logs** zestaw logowanie i wylogowanie po polu `ref`. Po pierwszych zdarzeniach poczekaj na zapis w obu tabelach.
-
-   ```kusto
-   ContainerAppConsoleLogs
-   | where ContainerAppName == "kinoteka" and Log has "SECURITY"
-   | project TimeGenerated, Log
-   | order by TimeGenerated desc
-   ```
-
-   ```kusto
-   AzureDiagnostics
-   | where Category == "FrontDoorWebApplicationFirewallLog" and ruleName_s has "LabDemo"
-   | project TimeGenerated, ruleName_s, action_s
-   | order by TimeGenerated desc
-   ```
+Ciasteczko `session` ma `HttpOnly`, `SameSite=Lax` i, przy produkcyjnej konfiguracji `SESSION_COOKIE_SECURE=true`, `Secure`. Serwer egzekwuje czas ważności w rejestrze sesji. Zmiana flag ciasteczka nie zastępuje unieważnienia tokenu po stronie serwera.
