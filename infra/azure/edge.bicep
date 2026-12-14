@@ -52,14 +52,18 @@ resource waf 'Microsoft.Network/frontDoorWebApplicationFirewallPolicies@2024-02-
       requestBodyCheck: 'Enabled'
     }
     managedRules: {
-      managedRuleSets: [
-        {
-          ruleSetType: 'Microsoft_DefaultRuleSet'
-          ruleSetVersion: '2.1'
-          ruleSetAction: 'Block'
-        }
-      ]
+  managedRuleSets: [
+    {
+      ruleSetType: 'Microsoft_DefaultRuleSet'
+      ruleSetVersion: '2.1'
+      ruleSetAction: 'Block'
     }
+    {
+      ruleSetType: 'Microsoft_BotManagerRuleSet'
+      ruleSetVersion: '1.0'
+    }
+  ]
+}
     customRules: {
       rules: [
         {
@@ -100,7 +104,7 @@ resource workspace 'Microsoft.OperationalInsights/workspaces@2023-09-01' = {
   location: logLocation
   properties: {
     sku: { name: 'PerGB2018' }
-    retentionInDays: 30
+    retentionInDays: 90
   }
 }
 resource wafLogs 'Microsoft.Insights/diagnosticSettings@2021-05-01-preview' = {
@@ -108,9 +112,11 @@ resource wafLogs 'Microsoft.Insights/diagnosticSettings@2021-05-01-preview' = {
   name: 'kinoteka-waf-logs'
   properties: {
     workspaceId: workspace.id
-    logs: [
-      { category: 'FrontDoorWebApplicationFirewallLog', enabled: true }
-    ]
+logs: [
+  { category: 'FrontDoorWebApplicationFirewallLog', enabled: true }
+  { category: 'FrontDoorAccessLog', enabled: true }
+  { category: 'FrontDoorHealthProbeLog', enabled: true }
+]
   }
 }
 resource consoleLogs 'Microsoft.Insights/diagnosticSettings@2021-05-01-preview' = if (connectOrigin) {
